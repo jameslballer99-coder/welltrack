@@ -6,7 +6,7 @@ const CACHE = `welltrack-${VERSION}`;
 // Relative paths so the app works at a GitHub Pages sub-path like /welltrack/.
 const ASSETS = [
   './', 'index.html', 'css/app.css',
-  'js/app.js', 'js/core.js', 'js/foods.js', 'js/store.js', 'js/ai.js',
+  'js/app.js', 'js/alfred-sync.js', 'js/core.js', 'js/foods.js', 'js/store.js', 'js/ai.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-192.png', 'icons/icon-maskable-512.png',
   'icons/apple-touch-icon.png', 'icons/favicon-32.png',
 ];

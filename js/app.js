@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -19,6 +19,7 @@ let S;
 // ── Persistence helpers ───────────────────────────────────────
 function persist(...keys) {
   const failed = keys.filter(k => !save[k](S[k]));
+  if (keys.some(k => k === 'logs' || k === 'checks' || k === 'settings')) window.AlfredSync?.changed();
   if (failed.length) toast('Couldn’t save — this device’s storage is full. Export a backup in Settings.');
 }
 
@@ -296,6 +297,12 @@ function viewSettings() {
     </section>
 
     <section class="card">
+      <h2>Alfred sync</h2>
+      <p class="hint">Sends each day's totals to a private Google Calendar called “Alfred sync”, so Alfred shows today's food as you log it.</p>
+      ${alfredSyncCard()}
+    </section>
+
+    <section class="card">
       <h2>Your data</h2>
       <p class="hint">Everything lives on this device. Export a backup now and then — it’s also how you move to a new phone. Backups from the old WellTrack import too.</p>
       <div class="btn-row">
@@ -308,6 +315,51 @@ function viewSettings() {
 
     <p class="footer">WellTrack ${APP_VERSION} · ${Object.keys(S.logs).length} days logged</p>
   `;
+}
+
+// ── Alfred sync (Google Calendar) ─────────────────────────────
+function alfredSyncLine(x = window.AlfredSync?.status()) {
+  if (!x) return 'Alfred sync didn’t load. Check your connection and reopen WellTrack.';
+  const when = x.at ? ` Last sent ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
+  return ({
+    off: 'Off.',
+    ok: 'On. Each change goes to Alfred within seconds.' + when,
+    syncing: 'Sending to Alfred…',
+    signing: 'Waiting for Google…',
+    tap: 'On. Google’s pass runs out after an hour, so your next tap anywhere renews it.' + when,
+    error: `Couldn’t send just now: ${x.error || 'unknown error'}. It tries again on your next change.` + when,
+  })[x.state] || 'Off.';
+}
+function alfredSyncCard() {
+  const x = window.AlfredSync?.status() || { state: 'off', clientId: '' };
+  return x.state === 'off' ? `
+      <label class="field"><span>Google client ID</span><input id="as-client" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value="${esc(x.clientId)}"></label>
+      <button type="button" class="btn block" data-act="as:connect">Connect Google Calendar</button>
+      <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>` : `
+      <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>
+      <div class="btn-row">
+        <button type="button" class="btn" data-act="as:now">Send now</button>
+        <button type="button" class="btn ghost" data-act="as:off">Turn off</button>
+      </div>`;
+}
+function syncSummary(key) {
+  const t = S.settings.targets, day = S.logs[key] || emptyDay(), tot = dayTotals(day), checks = S.checks[key] || {};
+  const missing = checklistSlots().filter(x => !checks[x.key]).map(x => x.item.label + (x.meal ? ` (${x.meal.toLowerCase()})` : ''));
+  const out = { kind: 'welltrack-today', date: key, items: dayItems(day).length,
+    meals: MEALS.filter(m => (day[m] || []).length).map(m => m.toLowerCase()),
+    checksDone: checklistDone(checks), checksTotal: checklistSlots().length, stillToGo: missing,
+    streak: computeStreak(S.logs, t, key), at: Date.now() };
+  for (const k of ['satFat', 'sodium', 'solubleFiber', 'cholesterol', 'addedSugar', 'fiber']) { out[k] = round(tot[k], nutrient(k).dp); out[k + 'Target'] = t[k]; }
+  return out;
+}
+function syncDays() {
+  const today = todayKey();
+  return [addDays(today, -2), addDays(today, -1), today].filter(k => k === today || S.logs[k] || S.checks[k]).map(k => {
+    const d = syncSummary(k), data = { ...d }; delete data.at;
+    return { date: k, title: `WellTrack · ${d.items} item${d.items === 1 ? '' : 's'}`,
+      text: `Sat fat ${d.satFat}/${d.satFatTarget} g · Sodium ${d.sodium}/${d.sodiumTarget} mg · Soluble fiber ${d.solubleFiber}/${d.solubleFiberTarget} g · Heart-healthy ${d.checksDone}/${d.checksTotal}`,
+      data: { ...data, at: undefined } };
+  });
 }
 
 // ── Add / edit sheet ──────────────────────────────────────────
@@ -742,6 +794,9 @@ const actions = {
   'cal:day': el => { if (el.dataset.key <= todayKey()) { S.date = el.dataset.key; S.view = 'log'; render(); scrollTo(0, 0); } },
   'export:csv': () => exportCSV(),
   'export:json': () => exportBackup(),
+  'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value); if (msg) toast(msg); else render(); },
+  'as:off': () => { window.AlfredSync?.off(); render(); toast('Alfred sync is off'); },
+  'as:now': () => { const a = window.AlfredSync; if (!a) return; if (a.status().state === 'tap') a.tap(); else a.resend(); },
   'key:toggle': el => { const i = $('#apikey'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Show' : 'Hide'; },
   'toast:action': () => { $('#toast').hidden = true; toast.action?.(); },
 };
@@ -831,6 +886,8 @@ async function boot() {
   render();
   window.hideSplash?.(); // the splash has already painted, so the fade still runs
   registerSW();
+  window.AlfredSync?.init({ prefix: 'fd', days: syncDays });
+  window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); });
   scheduleReminders();
   navigator.storage?.persist?.().catch(() => {});
   if (migrated) toast('Your WellTrack history was carried over');
