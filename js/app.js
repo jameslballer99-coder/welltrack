@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.4.4';
+const APP_VERSION = '2.5.0';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -323,6 +323,7 @@ function alfredSyncLine(x = window.AlfredSync?.status()) {
   if (!x) return 'Alfred sync didn’t load. Check your connection and reopen WellTrack.';
   const when = x.at ? ` Last sent ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
   const err = x.error ? ` Last problem: ${x.error}.` : '';
+  if (x.relay && (x.state === 'ok' || x.state === 'idle')) return 'Connected through your Alfred sync script, so no sign-in is ever needed. Each change goes to Alfred within seconds.' + when;
   return ({
     off: 'Off.',
     signin: 'Not signed in to Google yet. Tap Connect Google Calendar.' + err,
@@ -340,7 +341,17 @@ function syncBarInner() {
 }
 function alfredSyncCard() {
   const x = window.AlfredSync?.status() || { state: 'off', clientId: '' };
-  return x.state === 'off' || x.state === 'signin' ? `${x.clientId ? '' : `
+  const relayForm = `
+      <label class="field"><span>Alfred sync script link</span><input id="as-relay" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec"></label>
+      <button type="button" class="btn block" data-act="as:relay">Save link</button>
+      <p class="hint">With your script's link, syncing never needs a Google sign-in.</p>`;
+  if (x.relay) return `
+      <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>
+      <div class="btn-row">
+        <button type="button" class="btn" data-act="as:now">Send now</button>
+        <button type="button" class="btn ghost" data-act="as:off">Turn off</button>
+      </div>`;
+  return relayForm + (x.state === 'off' || x.state === 'signin' ? `${x.clientId ? '' : `
       <label class="field"><span>Google client ID</span><input id="as-client" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value=""></label>`}
       <button type="button" class="btn block" data-act="as:connect">Connect Google Calendar</button>
       <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>` : `
@@ -348,7 +359,7 @@ function alfredSyncCard() {
       <div class="btn-row">
         <button type="button" class="btn" data-act="as:now">Send now</button>
         <button type="button" class="btn ghost" data-act="as:off">Turn off</button>
-      </div>`;
+      </div>`);
 }
 function syncSummary(key) {
   const t = S.settings.targets, day = S.logs[key] || emptyDay(), tot = dayTotals(day), checks = S.checks[key] || {};
@@ -804,6 +815,7 @@ const actions = {
   'export:json': () => exportBackup(),
   'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value || window.AlfredSync?.status().clientId); if (msg) toast(msg); else render(); },
   'as:fix': () => window.AlfredSync?.tap(),
+  'as:relay': () => { const msg = window.AlfredSync?.setRelay($('#as-relay')?.value); if (msg) toast(msg); else { render(); toast('Saved. WellTrack now syncs through your script.'); } },
   'as:off': () => { window.AlfredSync?.off(); render(); toast('Alfred sync is off'); },
   'as:now': () => window.AlfredSync?.resend(),
   'key:toggle': el => { const i = $('#apikey'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Show' : 'Hide'; },

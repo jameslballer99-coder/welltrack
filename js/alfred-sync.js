@@ -16,17 +16,29 @@
   function get(k, d) { try { var v = localStorage.getItem(P + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
   function put(k, v) { try { if (v == null) localStorage.removeItem(P + k); else localStorage.setItem(P + k, JSON.stringify(v)); } catch (e) {} }
   function set(state, error) { st.state = state; st.error = error || ''; if (error) put('err', error); else if (state === 'ok') put('err', null); if (state === 'ok') put('at', Date.now()); listeners.forEach(function (f) { try { f(status()); } catch (e) {} }); }
-  function on() { return !!get('on', false) && !!get('clientId', ''); }
+  function relay() { return String(get('relay', '') || ''); }
+  function on() { return !!relay() || (!!get('on', false) && !!get('clientId', '')); }
   function token() { var t = get('token', null); return t && t.exp > Date.now() + 60000 ? t.v : null; }
   function home() { return new URL('./', location.href).href.split('#')[0].split('?')[0]; }
 
   function status() {
     var s = st.state;
     if (!on()) s = 'off';
+    else if (relay()) { if (s === 'idle') s = get('at', 0) ? 'ok' : 'idle'; }
     else if (s === 'idle' || s === 'ok') s = token() ? (get('at', 0) ? 'ok' : 'idle') : (get('everToken', false) ? 'renew' : 'signin');
-    return { state: s, at: get('at', 0), error: st.error || get('err', '') || '', clientId: get('clientId', '') };
+    return { state: s, at: get('at', 0), error: st.error || get('err', '') || '', clientId: get('clientId', ''), relay: !!relay() };
   }
 
+  // A setup link (…#alfred-relay=<your script's link>) saves the script link after you confirm it.
+  (function readSetupLink() {
+    var h = location.hash || '', i = h.indexOf('alfred-relay=');
+    if (i < 0) return;
+    var url = decodeURIComponent(h.slice(i + 13).split('&')[0]);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return;
+    var ok = true; try { ok = window.confirm('Send this app\u2019s daily summaries to Alfred through your script?\n\n' + url); } catch (e) {}
+    if (ok) { put('relay', url); put('sent', {}); put('wsent', {}); put('err', null); }
+  })();
   // Back from Google: the pass comes in the part of the address after #.
   (function readReturn() {
     var h = location.hash || '';
@@ -149,8 +161,56 @@
     return workoutCal().then(function (cid) { return jobs.reduce(function (p, j) { return p.then(function () { return j(cid); }); }, Promise.resolve()); });
   }
 
+  // Through your own Google Apps Script: it runs as you and never needs a sign-in on the phone.
+  function pushRelay() {
+    if (busy) { again = true; return; }
+    busy = true; set('syncing');
+    var tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Singapore';
+    var sent = get('sent', {}), wsent = get('wsent', {}), ops = [], marks = [];
+    var days = []; try { days = cfg.days() || []; } catch (e) {}
+    days.forEach(function (d) {
+      if (!d || !d.date || sent[d.date] === JSON.stringify(d.data)) return;
+      ops.push({ type: 'day', id: cfg.prefix + d.date.replace(/-/g, ''), title: d.title, tz: tz, description: (d.text ? d.text + '\n\n' : '') + 'ALFRED_SYNC ' + JSON.stringify(d.data) });
+      marks.push(function () { sent[d.date] = JSON.stringify(d.data); });
+    });
+    if (cfg.workouts) {
+      var w = { from: '', to: '', list: [] }; try { w = cfg.workouts() || w; } catch (e) {}
+      var want = {}; (w.list || []).forEach(function (x) { if (x && x.date && /^\d\d:\d\d$/.test(x.start || '')) want[x.date] = x; });
+      Object.keys(want).forEach(function (d) {
+        var x = want[d], k = JSON.stringify(x); if (wsent[d] === k) return;
+        ops.push({ type: 'timed', id: cfg.workoutPrefix + d.replace(/-/g, ''), title: x.title, description: x.text || '', start: x.start, minutes: x.minutes, tz: tz });
+        marks.push(function () { wsent[d] = k; });
+      });
+      Object.keys(wsent).forEach(function (d) {
+        if (want[d] || d < w.from || d > w.to) return;
+        ops.push({ type: 'delete', id: cfg.workoutPrefix + d.replace(/-/g, '') });
+        marks.push(function () { delete wsent[d]; });
+      });
+    }
+    if (!ops.length) { busy = false; set('ok'); return; }
+    var body = JSON.stringify({ ops: ops }), url = relay();
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null, to = setTimeout(function () { if (ctl) ctl.abort(); }, 30000);
+    fetch(url, { method: 'POST', body: body, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, redirect: 'follow', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { return r.json().catch(function () { return { ok: r.ok }; }); },
+        function (e) { // some phones won't let the page read the script's answer; send it anyway and trust it
+          if (e && e.name === 'AbortError') throw e;
+          return fetch(url, { method: 'POST', body: body, mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' } }).then(function () { return { ok: true, blind: true }; });
+        })
+      .then(function (res) {
+        clearTimeout(to);
+        if (!res || res.ok === false) throw { msg: 'your Alfred sync script said: ' + String(res && res.error || 'error').slice(0, 120) };
+        var failed = (res.failed || []).length;
+        marks.forEach(function (f, i) { if (!res.failed || res.failed.every(function (x) { return x.indexOf(ops[i].id) !== 0; })) f(); });
+        put('sent', sent); put('wsent', wsent);
+        if (failed) set('error', 'the script couldn\u2019t save ' + failed + ' item' + (failed === 1 ? '' : 's') + ': ' + String(res.failed[0]).slice(0, 100)); else set('ok');
+      })
+      .catch(function (e) { clearTimeout(to); set('error', e && e.msg ? e.msg : e && e.name === 'AbortError' ? 'your Alfred sync script took too long to answer' : 'no connection to your Alfred sync script'); })
+      .then(function () { busy = false; if (again) { again = false; push(); } });
+  }
+
   function push() {
     if (!on() || !cfg) return;
+    if (relay()) return pushRelay();
     if (busy) { again = true; return; }
     if (!token()) { set('idle'); return; }
     busy = true; set('syncing');
@@ -166,7 +226,7 @@
   }
   // Renew Google's pass when the app opens, unless a recent try failed or something is mid-typing.
   function renewIfNeeded() {
-    if (!on() || token() || !get('everToken', false) || !navigator.onLine) return false;
+    if (relay() || !on() || token() || !get('everToken', false) || !navigator.onLine) return false;
     var f = get('failAt', 0); if (f && Date.now() - f < 30 * 60000) return false;
     var a = document.activeElement; if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return false;
     put('ret', location.hash || ''); signIn('none'); return true;
@@ -188,13 +248,20 @@
       put('ret', location.hash || ''); signIn('consent');
       return '';
     },
+    setRelay: function (url) {
+      url = String(url || '').trim();
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return 'That doesn\u2019t look like your script\u2019s web app link. It starts with https://script.google.com/macros/s/ and ends with /exec.';
+      put('relay', url); put('sent', {}); put('wsent', {}); put('err', null); set('idle'); api.changed();
+      return '';
+    },
     off: function () {
+      put('relay', null);
       var t = get('token', null);
       if (t && t.v) try { fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t.v), { method: 'POST' }).catch(function () {}); } catch (e) {}
       put('on', false); put('token', null); put('err', null); set('idle');
     },
-    resend: function () { put('sent', {}); put('wsent', {}); if (!token()) { put('ret', location.hash || ''); signIn(get('everToken', false) ? '' : 'consent'); } else api.changed(); },
-    tap: function () { put('ret', location.hash || ''); signIn(''); },
+    resend: function () { put('sent', {}); put('wsent', {}); if (relay()) { api.changed(); return; } if (!token()) { put('ret', location.hash || ''); signIn(get('everToken', false) ? '' : 'consent'); } else api.changed(); },
+    tap: function () { if (relay()) { put('sent', {}); api.changed(); return; } put('ret', location.hash || ''); signIn(''); },
     changed: function () { clearTimeout(timer); timer = setTimeout(push, 1200); },
     status: status,
     // A short reason when sync is on but stuck and needs a tap from you; empty otherwise.
