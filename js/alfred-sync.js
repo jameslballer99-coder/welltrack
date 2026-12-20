@@ -103,6 +103,52 @@
     return m ? 'Google said: ' + String(m).slice(0, 160) : 'Google answered with an error' + (e && e.status ? ' (' + e.status + ')' : '');
   }
 
+  // Timed events (Rise workouts) go to a second calendar of their own, so they can be shown or hidden together.
+  var wcalOk = '';
+  function workoutCal() {
+    var id = get('wcalId', '');
+    if (id && id === wcalOk) return Promise.resolve(id);
+    var check = id ? call('GET', '/calendars/' + encodeURIComponent(id)).then(function () { return id; }, function (e) { if (e.status === 404 || e.status === 403) return ''; throw e; }) : Promise.resolve('');
+    return check.then(function (found) {
+      if (found) return found;
+      return call('POST', '/calendars', { summary: cfg.workoutCalendar, description: 'Workouts from ' + (cfg.name || 'your app') + '. Change a time in the app and it moves here.', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Singapore' })
+        .then(function (c) { return c.id; }, function (e) { e.step = 'creating the ' + cfg.workoutCalendar + ' calendar'; throw e; });
+    }).then(function (cid) { put('wcalId', cid); wcalOk = cid; return cid; });
+  }
+  function hm(t, add) { var p = t.split(':').map(Number), m = p[0] * 60 + p[1] + (add || 0); return { d: Math.floor(m / 1440), t: String(Math.floor(m % 1440 / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0') }; }
+  function addD(d, n) { var p = d.split('-').map(Number), x = new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)); return x.toISOString().slice(0, 10); }
+  function pushWorkouts() {
+    if (!cfg.workouts) return Promise.resolve();
+    var w; try { w = cfg.workouts() || { from: '', to: '', list: [] }; } catch (e) { return Promise.resolve(); }
+    var sent = get('wsent', {}), tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Singapore';
+    var want = {}; (w.list || []).forEach(function (x) { if (x && x.date && /^\d\d:\d\d$/.test(x.start || '')) want[x.date] = x; });
+    var jobs = [];
+    Object.keys(want).forEach(function (d) {
+      var x = want[d], key = JSON.stringify(x); if (sent[d] === key) return;
+      jobs.push(function (cid) {
+        var id = cfg.workoutPrefix + d.replace(/-/g, ''), e = hm(x.start, Math.max(10, x.minutes || 45));
+        var body = { id: id, status: 'confirmed', summary: x.title, description: x.text || '',
+          start: { dateTime: d + 'T' + x.start + ':00', timeZone: tz }, end: { dateTime: addD(d, e.d) + 'T' + e.t + ':00', timeZone: tz },
+          reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }] } };
+        var path = '/calendars/' + encodeURIComponent(cid) + '/events/';
+        return call('PUT', path + id, body).catch(function (er) { if (er.status === 404) return call('POST', path, body); throw er; })
+          .then(function () { sent[d] = key; put('wsent', sent); }, function (er) { if (!er.step) er.step = 'saving a workout'; throw er; });
+      });
+    });
+    // A day in the window that no longer has a workout loses its event.
+    Object.keys(sent).forEach(function (d) {
+      if (want[d] || d < w.from || d > w.to) return;
+      jobs.push(function (cid) {
+        return call('DELETE', '/calendars/' + encodeURIComponent(cid) + '/events/' + cfg.workoutPrefix + d.replace(/-/g, ''))
+          .catch(function (er) { if (er.status === 404 || er.status === 410) return null; throw er; })
+          .then(function () { delete sent[d]; put('wsent', sent); });
+      });
+    });
+    Object.keys(sent).forEach(function (d) { if (d < addD(w.from, -60)) { delete sent[d]; put('wsent', sent); } });
+    if (!jobs.length) return Promise.resolve();
+    return workoutCal().then(function (cid) { return jobs.reduce(function (p, j) { return p.then(function () { return j(cid); }); }, Promise.resolve()); });
+  }
+
   function push() {
     if (!on() || !cfg) return;
     if (busy) { again = true; return; }
@@ -113,7 +159,7 @@
     var todo = days.filter(function (d) { return d && d.date && sent[d.date] !== JSON.stringify(d.data); });
     calendarId().then(function (cid) {
       return todo.reduce(function (p, d) { return p.then(function () { return upsert(cid, d).then(function () { sent[d.date] = JSON.stringify(d.data); put('sent', sent); }); }); }, Promise.resolve());
-    }).then(function () { set('ok'); }, function (e) {
+    }).then(pushWorkouts).then(function () { set('ok'); }, function (e) {
       if (e && e.status === 401) { put('token', null); set('idle'); }
       else set('error', googleMsg(e));
     }).then(function () { busy = false; if (again) { again = false; push(); } });
@@ -147,7 +193,7 @@
       if (t && t.v) try { fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t.v), { method: 'POST' }).catch(function () {}); } catch (e) {}
       put('on', false); put('token', null); put('err', null); set('idle');
     },
-    resend: function () { put('sent', {}); if (!token()) { put('ret', location.hash || ''); signIn(get('everToken', false) ? '' : 'consent'); } else api.changed(); },
+    resend: function () { put('sent', {}); put('wsent', {}); if (!token()) { put('ret', location.hash || ''); signIn(get('everToken', false) ? '' : 'consent'); } else api.changed(); },
     tap: function () { put('ret', location.hash || ''); signIn(''); },
     changed: function () { clearTimeout(timer); timer = setTimeout(push, 1200); },
     status: status,
