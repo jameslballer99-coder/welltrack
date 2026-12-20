@@ -45,6 +45,7 @@
     var granted = String(q.scope || '');
     if (granted && granted.indexOf(S_APP) < 0) { put('err', 'Calendar access wasn\u2019t ticked on Google\u2019s screen. Tap Connect and tick both boxes.'); put('failAt', Date.now()); return; }
     put('token', { v: q.access_token, exp: Date.now() + (Number(q.expires_in) || 3600) * 1000 });
+    if (granted) put('scopes', granted);
     put('everToken', true); put('failAt', null); put('err', null);
   })();
 
@@ -72,11 +73,14 @@
     var check = id ? call('GET', '/calendars/' + encodeURIComponent(id)).then(function () { return id; }, function (e) { if (e.status === 404 || e.status === 403) return ''; throw e; }) : Promise.resolve('');
     return check.then(function (found) {
       if (found) return found;
+      var make = function () { return call('POST', '/calendars', { summary: CAL_NAME, description: 'Daily summaries from ' + (cfg.name || 'your apps') + ' for Alfred. You can hide this calendar.', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Singapore' }).then(function (c) { return c.id; }, function (e) { e.step = 'creating the Alfred sync calendar'; throw e; }); };
+      // Reading the calendar list is only to find this app's calendar again; if Google didn't grant it, make one.
+      var sc = String(get('scopes', ''));
+      if (sc && sc.indexOf(S_LIST) < 0) return make();
       return call('GET', '/users/me/calendarList?minAccessRole=owner&maxResults=250').then(function (l) {
-        var hit = (l && l.items || []).filter(function (c) { return c.summary === CAL_NAME; })[0];
-        if (hit) return hit.id;
-        return call('POST', '/calendars', { summary: CAL_NAME, description: 'Daily summaries from WellTrack and Rise for Alfred. You can hide this calendar.', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Singapore' }).then(function (c) { return c.id; });
-      });
+        var hit = (l && l.items || []).filter(function (c) { return c.summary === CAL_NAME && String(c.description || '').indexOf(cfg.name || '') >= 0; })[0];
+        return hit ? hit.id : make();
+      }, function (e) { if (e.status === 403) return make(); throw e; });
     }).then(function (cid) { put('calId', cid); calOk = cid; return cid; });
   }
   function nextDay(d) { var p = d.split('-').map(Number), x = new Date(Date.UTC(p[0], p[1] - 1, p[2] + 1)); return x.toISOString().slice(0, 10); }
@@ -89,13 +93,13 @@
       description: (day.text ? day.text + '\n\n' : '') + 'ALFRED_SYNC ' + JSON.stringify(day.data)
     };
     var path = '/calendars/' + encodeURIComponent(cid) + '/events/';
-    return call('PUT', path + id, body).catch(function (e) { if (e.status === 404) return call('POST', path, body); throw e; });
+    return call('PUT', path + id, body).catch(function (e) { if (e.status === 404) return call('POST', path, body); throw e; }).catch(function (e) { if (!e.step) e.step = 'saving today\u2019s summary'; throw e; });
   }
   function googleMsg(e) {
     var m = e && e.body && e.body.error && (e.body.error.message || e.body.error.status);
     if (e && e.msg) return e.msg;
     if (m && /has not been used|is disabled|accessNotConfigured/i.test(m)) return 'the Google Calendar API isn\u2019t turned on in your Google Cloud project';
-    if (e && e.status === 403) return 'Google refused: ' + (m || 'no permission');
+    if (e && e.status === 403) return 'Google refused' + (e.step ? ' ' + e.step : '') + ': ' + (m || 'no permission');
     return m ? 'Google said: ' + String(m).slice(0, 160) : 'Google answered with an error' + (e && e.status ? ' (' + e.status + ')' : '');
   }
 

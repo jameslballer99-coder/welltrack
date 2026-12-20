@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.4.2';
+const APP_VERSION = '2.4.3';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -889,7 +889,7 @@ async function boot() {
   render();
   window.hideSplash?.(); // the splash has already painted, so the fade still runs
   registerSW();
-  window.AlfredSync?.init({ prefix: 'fd', days: syncDays, clientId: '518910075430-i2oi5eul2622mplgqaikimlaps1mmvpt.apps.googleusercontent.com' });
+  window.AlfredSync?.init({ prefix: 'fd', name: 'WellTrack', days: syncDays, clientId: '518910075430-i2oi5eul2622mplgqaikimlaps1mmvpt.apps.googleusercontent.com' });
   window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); });
   if ((window.AlfredSync?.status().error) && S.view === 'log' && /cancel|blocked|tick|refused|API/.test(window.AlfredSync.status().error)) toast('Alfred sync: ' + window.AlfredSync.status().error);
   scheduleReminders();
