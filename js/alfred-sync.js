@@ -106,6 +106,7 @@
     // cfg: { prefix: 2+ letters a-v, days(): [{date, title, text, data}] }
     init: function (c) {
       cfg = c;
+      if (c.clientId && !get('clientId', '')) put('clientId', c.clientId);
       if (on()) loadGis().catch(function () {});
       // The first tap after the hour-long Google pass runs out quietly asks Google for a new one.
       document.addEventListener('click', function () {

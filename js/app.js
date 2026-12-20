@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -332,8 +332,8 @@ function alfredSyncLine(x = window.AlfredSync?.status()) {
 }
 function alfredSyncCard() {
   const x = window.AlfredSync?.status() || { state: 'off', clientId: '' };
-  return x.state === 'off' ? `
-      <label class="field"><span>Google client ID</span><input id="as-client" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value="${esc(x.clientId)}"></label>
+  return x.state === 'off' ? `${x.clientId ? '' : `
+      <label class="field"><span>Google client ID</span><input id="as-client" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value=""></label>`}
       <button type="button" class="btn block" data-act="as:connect">Connect Google Calendar</button>
       <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>` : `
       <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>
@@ -794,7 +794,7 @@ const actions = {
   'cal:day': el => { if (el.dataset.key <= todayKey()) { S.date = el.dataset.key; S.view = 'log'; render(); scrollTo(0, 0); } },
   'export:csv': () => exportCSV(),
   'export:json': () => exportBackup(),
-  'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value); if (msg) toast(msg); else render(); },
+  'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value || window.AlfredSync?.status().clientId); if (msg) toast(msg); else render(); },
   'as:off': () => { window.AlfredSync?.off(); render(); toast('Alfred sync is off'); },
   'as:now': () => { const a = window.AlfredSync; if (!a) return; if (a.status().state === 'tap') a.tap(); else a.resend(); },
   'key:toggle': el => { const i = $('#apikey'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Show' : 'Hide'; },
@@ -886,7 +886,7 @@ async function boot() {
   render();
   window.hideSplash?.(); // the splash has already painted, so the fade still runs
   registerSW();
-  window.AlfredSync?.init({ prefix: 'fd', days: syncDays });
+  window.AlfredSync?.init({ prefix: 'fd', days: syncDays, clientId: '518910075430-i2oi5eul2622mplgqaikimlaps1mmvpt.apps.googleusercontent.com' });
   window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); });
   scheduleReminders();
   navigator.storage?.persist?.().catch(() => {});
