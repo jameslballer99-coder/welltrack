@@ -1,64 +1,70 @@
 /* Alfred sync: writes a short summary of each day to a private Google Calendar ("Alfred sync"),
    which Alfred reads. Only calendars this app created can be changed (calendar.app.created);
-   the calendar list is read only to find that calendar again. Nothing else in Google is touched. */
+   the calendar list is read only to find that calendar again. Nothing else in Google is touched.
+   Sign-in goes to Google's page and straight back here (no pop-up), which also works in the
+   installed phone app. Google's pass lasts an hour; on the next open the app quietly renews it. */
 (function () {
   'use strict';
-  var SCOPES = 'https://www.googleapis.com/auth/calendar.app.created https://www.googleapis.com/auth/calendar.calendarlist.readonly';
+  var S_APP = 'https://www.googleapis.com/auth/calendar.app.created';
+  var S_LIST = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
   var API = 'https://www.googleapis.com/calendar/v3';
   var CAL_NAME = 'Alfred sync';
   var P = 'alfredSync.';
-  var calOk = '', cfg = null, tokenClient = null, gisLoading = null, timer = 0, busy = false, again = false, lastAsk = 0, listeners = [];
-  var st = { state: 'off', at: 0, error: '' };
+  var calOk = '', cfg = null, timer = 0, busy = false, again = false, listeners = [];
+  var st = { state: 'idle', error: '' };
 
   function get(k, d) { try { var v = localStorage.getItem(P + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }
   function put(k, v) { try { if (v == null) localStorage.removeItem(P + k); else localStorage.setItem(P + k, JSON.stringify(v)); } catch (e) {} }
-  function set(state, error) { st.state = state; st.error = error || ''; if (state === 'ok') { st.at = Date.now(); put('at', st.at); } listeners.forEach(function (f) { try { f(status()); } catch (e) {} }); }
+  function set(state, error) { st.state = state; st.error = error || ''; if (error) put('err', error); else if (state === 'ok') put('err', null); if (state === 'ok') put('at', Date.now()); listeners.forEach(function (f) { try { f(status()); } catch (e) {} }); }
   function on() { return !!get('on', false) && !!get('clientId', ''); }
   function token() { var t = get('token', null); return t && t.exp > Date.now() + 60000 ? t.v : null; }
+  function home() { return new URL('./', location.href).href.split('#')[0].split('?')[0]; }
 
   function status() {
     var s = st.state;
     if (!on()) s = 'off';
-    else if (s === 'ok' || s === 'off' || s === 'idle') s = token() ? 'ok' : 'tap';
-    return { state: s, at: st.at || get('at', 0), error: st.error, clientId: get('clientId', '') };
+    else if (s === 'idle' || s === 'ok') s = token() ? (get('at', 0) ? 'ok' : 'idle') : (get('everToken', false) ? 'renew' : 'signin');
+    return { state: s, at: get('at', 0), error: st.error || get('err', '') || '', clientId: get('clientId', '') };
   }
 
-  function loadGis() {
-    if (window.google && google.accounts && google.accounts.oauth2) return Promise.resolve();
-    if (gisLoading) return gisLoading;
-    gisLoading = new Promise(function (res, rej) {
-      var s = document.createElement('script');
-      s.src = 'https://accounts.google.com/gsi/client'; s.async = true;
-      s.onload = function () { res(); }; s.onerror = function () { gisLoading = null; rej(new Error('Google sign-in did not load')); };
-      document.head.appendChild(s);
-    });
-    return gisLoading;
-  }
-  function client() {
-    if (tokenClient) return tokenClient;
-    tokenClient = google.accounts.oauth2.initTokenClient({
-      client_id: get('clientId', ''), scope: SCOPES,
-      callback: function (r) {
-        if (!r || r.error || !r.access_token) { set('error', r && r.error === 'access_denied' ? 'Google said no' : 'Google sign-in did not finish'); return; }
-        put('token', { v: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000 });
-        set('idle'); push();
-      },
-      error_callback: function (e) { set('tap', e && e.type === 'popup_closed' ? 'Sign-in window closed' : 'Google sign-in was blocked'); }
-    });
-    return tokenClient;
-  }
-  // Must run inside a tap: browsers only allow Google's window from one.
-  function ask(prompt) {
-    if (!(window.google && google.accounts && google.accounts.oauth2)) { loadGis().catch(function () {}); return false; }
-    lastAsk = Date.now(); set('signing');
-    client().requestAccessToken({ prompt: prompt });
-    return true;
+  // Back from Google: the pass comes in the part of the address after #.
+  (function readReturn() {
+    var h = location.hash || '';
+    if (h.indexOf('access_token=') < 0 && h.indexOf('error=') < 0) return;
+    var q = {}; h.slice(1).split('&').forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) q[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1).replace(/\+/g, ' ')); });
+    var expect = get('state', ''), ret = get('ret', '');
+    put('state', null);
+    try { history.replaceState(null, '', location.pathname + location.search + (ret || '')); } catch (e) {}
+    if (!q.state || q.state !== expect) return; // not a sign-in this app started
+    if (q.error) {
+      put('failAt', Date.now());
+      st.error = q.error === 'access_denied' ? 'Google sign-in was cancelled or blocked' : q.error === 'interaction_required' || q.error === 'login_required' || q.error === 'consent_required' ? 'Google needs you to tap Connect again' : 'Google said: ' + q.error;
+      put('err', st.error);
+      return;
+    }
+    var granted = String(q.scope || '');
+    if (granted && granted.indexOf(S_APP) < 0) { put('err', 'Calendar access wasn\u2019t ticked on Google\u2019s screen. Tap Connect and tick both boxes.'); put('failAt', Date.now()); return; }
+    put('token', { v: q.access_token, exp: Date.now() + (Number(q.expires_in) || 3600) * 1000 });
+    put('everToken', true); put('failAt', null); put('err', null);
+  })();
+
+  function signIn(prompt) {
+    var stateV = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    put('state', stateV);
+    var p = { client_id: get('clientId', ''), redirect_uri: home(), response_type: 'token', scope: S_APP + ' ' + S_LIST, include_granted_scopes: 'true', state: stateV };
+    if (prompt) p.prompt = prompt;
+    var u = 'https://accounts.google.com/o/oauth2/v2/auth?' + Object.keys(p).map(function (k) { return k + '=' + encodeURIComponent(p[k]); }).join('&');
+    set('signing');
+    location.assign(u);
   }
 
   function call(method, path, body) {
     var t = token(); if (!t) return Promise.reject({ status: 401 });
-    return fetch(API + path, { method: method, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
-      .then(function (r) { if (r.status === 204) return null; return r.json().catch(function () { return null; }).then(function (j) { if (!r.ok) throw { status: r.status, body: j }; return j; }); });
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var to = setTimeout(function () { if (ctl) ctl.abort(); }, 20000);
+    return fetch(API + path, { method: method, cache: 'no-store', signal: ctl ? ctl.signal : undefined, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+      .then(function (r) { clearTimeout(to); if (r.status === 204) return null; return r.json().catch(function () { return null; }).then(function (j) { if (!r.ok) throw { status: r.status, body: j }; return j; }); },
+        function (e) { clearTimeout(to); throw { status: 0, msg: e && e.name === 'AbortError' ? 'Google took too long to answer' : 'No connection to Google' }; });
   }
   function calendarId() {
     var id = get('calId', '');
@@ -85,11 +91,18 @@
     var path = '/calendars/' + encodeURIComponent(cid) + '/events/';
     return call('PUT', path + id, body).catch(function (e) { if (e.status === 404) return call('POST', path, body); throw e; });
   }
+  function googleMsg(e) {
+    var m = e && e.body && e.body.error && (e.body.error.message || e.body.error.status);
+    if (e && e.msg) return e.msg;
+    if (m && /has not been used|is disabled|accessNotConfigured/i.test(m)) return 'the Google Calendar API isn\u2019t turned on in your Google Cloud project';
+    if (e && e.status === 403) return 'Google refused: ' + (m || 'no permission');
+    return m ? 'Google said: ' + String(m).slice(0, 160) : 'Google answered with an error' + (e && e.status ? ' (' + e.status + ')' : '');
+  }
 
   function push() {
     if (!on() || !cfg) return;
     if (busy) { again = true; return; }
-    if (!token()) { set('tap'); return; }
+    if (!token()) { set('idle'); return; }
     busy = true; set('syncing');
     var sent = get('sent', {}), days;
     try { days = cfg.days() || []; } catch (e) { days = []; }
@@ -97,39 +110,41 @@
     calendarId().then(function (cid) {
       return todo.reduce(function (p, d) { return p.then(function () { return upsert(cid, d).then(function () { sent[d.date] = JSON.stringify(d.data); put('sent', sent); }); }); }, Promise.resolve());
     }).then(function () { set('ok'); }, function (e) {
-      if (e && e.status === 401) { put('token', null); set('tap'); }
-      else set('error', e && e.status === 403 ? 'Google refused the change' : "Can't reach Google right now");
+      if (e && e.status === 401) { put('token', null); set('idle'); }
+      else set('error', googleMsg(e));
     }).then(function () { busy = false; if (again) { again = false; push(); } });
+  }
+  // Renew Google's pass when the app opens, unless a recent try failed or something is mid-typing.
+  function renewIfNeeded() {
+    if (!on() || token() || !get('everToken', false) || !navigator.onLine) return false;
+    var f = get('failAt', 0); if (f && Date.now() - f < 30 * 60000) return false;
+    var a = document.activeElement; if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return false;
+    put('ret', location.hash || ''); signIn('none'); return true;
   }
 
   var api = {
-    // cfg: { prefix: 2+ letters a-v, days(): [{date, title, text, data}] }
+    // cfg: { prefix: 2+ letters a-v, clientId, days(): [{date, title, text, data}] }
     init: function (c) {
       cfg = c;
       if (c.clientId && !get('clientId', '')) put('clientId', c.clientId);
-      if (on()) loadGis().catch(function () {});
-      // The first tap after the hour-long Google pass runs out quietly asks Google for a new one.
-      document.addEventListener('click', function () {
-        if (on() && !token() && Date.now() - lastAsk > 5000 && st.state !== 'signing') ask('');
-      }, true);
       document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') api.changed(); });
-      setTimeout(function () { set('idle'); push(); }, 1500);
+      setTimeout(function () { if (!renewIfNeeded()) { set('idle'); push(); } }, 800);
     },
     connect: function (clientId) {
       clientId = String(clientId || '').trim();
       if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(clientId)) return 'That doesn\u2019t look like a Google client ID. It ends in .apps.googleusercontent.com.';
-      if (clientId !== get('clientId', '')) { tokenClient = null; put('calId', null); put('sent', {}); put('token', null); }
-      put('clientId', clientId); put('on', true);
-      if (!ask('consent')) { set('tap', 'Loading Google sign-in, tap Connect again in a second'); }
+      if (clientId !== get('clientId', '')) { put('calId', null); put('sent', {}); put('token', null); }
+      put('clientId', clientId); put('on', true); put('failAt', null); put('err', null);
+      put('ret', location.hash || ''); signIn('consent');
       return '';
     },
     off: function () {
-      var t = token();
-      if (t && window.google && google.accounts && google.accounts.oauth2) try { google.accounts.oauth2.revoke(t, function () {}); } catch (e) {}
-      put('on', false); put('token', null); set('off');
+      var t = get('token', null);
+      if (t && t.v) try { fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t.v), { method: 'POST' }).catch(function () {}); } catch (e) {}
+      put('on', false); put('token', null); put('err', null); set('idle');
     },
-    resend: function () { put('sent', {}); api.changed(); },
-    tap: function () { return ask(''); },
+    resend: function () { put('sent', {}); if (!token()) { put('ret', location.hash || ''); signIn(get('everToken', false) ? '' : 'consent'); } else api.changed(); },
+    tap: function () { put('ret', location.hash || ''); signIn(''); },
     changed: function () { clearTimeout(timer); timer = setTimeout(push, 1200); },
     status: status,
     onStatus: function (f) { listeners.push(f); }

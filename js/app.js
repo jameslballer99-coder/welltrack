@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '2.4.2';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -321,18 +321,21 @@ function viewSettings() {
 function alfredSyncLine(x = window.AlfredSync?.status()) {
   if (!x) return 'Alfred sync didn’t load. Check your connection and reopen WellTrack.';
   const when = x.at ? ` Last sent ${new Date(x.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.` : '';
+  const err = x.error ? ` Last problem: ${x.error}.` : '';
   return ({
     off: 'Off.',
-    ok: 'On. Each change goes to Alfred within seconds.' + when,
+    signin: 'Not signed in to Google yet. Tap Connect Google Calendar.' + err,
+    idle: 'Connected. Your next change goes to Alfred.' + when,
+    ok: 'Connected. Each change goes to Alfred within seconds.' + when,
     syncing: 'Sending to Alfred…',
-    signing: 'Waiting for Google…',
-    tap: 'On. Google’s pass runs out after an hour, so your next tap anywhere renews it.' + when,
-    error: `Couldn’t send just now: ${x.error || 'unknown error'}. It tries again on your next change.` + when,
+    signing: 'Opening Google…',
+    renew: 'Connected. Google’s pass ran out, so it renews next time you open WellTrack, or tap Send now.' + when + err,
+    error: `Couldn’t send: ${x.error || 'unknown problem'}. Tap Send now to try again.` + when,
   })[x.state] || 'Off.';
 }
 function alfredSyncCard() {
   const x = window.AlfredSync?.status() || { state: 'off', clientId: '' };
-  return x.state === 'off' ? `${x.clientId ? '' : `
+  return x.state === 'off' || x.state === 'signin' ? `${x.clientId ? '' : `
       <label class="field"><span>Google client ID</span><input id="as-client" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="…apps.googleusercontent.com" value=""></label>`}
       <button type="button" class="btn block" data-act="as:connect">Connect Google Calendar</button>
       <p class="hint" id="as-status">${esc(alfredSyncLine(x))}</p>` : `
@@ -796,7 +799,7 @@ const actions = {
   'export:json': () => exportBackup(),
   'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value || window.AlfredSync?.status().clientId); if (msg) toast(msg); else render(); },
   'as:off': () => { window.AlfredSync?.off(); render(); toast('Alfred sync is off'); },
-  'as:now': () => { const a = window.AlfredSync; if (!a) return; if (a.status().state === 'tap') a.tap(); else a.resend(); },
+  'as:now': () => window.AlfredSync?.resend(),
   'key:toggle': el => { const i = $('#apikey'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Show' : 'Hide'; },
   'toast:action': () => { $('#toast').hidden = true; toast.action?.(); },
 };
@@ -888,6 +891,7 @@ async function boot() {
   registerSW();
   window.AlfredSync?.init({ prefix: 'fd', days: syncDays, clientId: '518910075430-i2oi5eul2622mplgqaikimlaps1mmvpt.apps.googleusercontent.com' });
   window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); });
+  if ((window.AlfredSync?.status().error) && S.view === 'log' && /cancel|blocked|tick|refused|API/.test(window.AlfredSync.status().error)) toast('Alfred sync: ' + window.AlfredSync.status().error);
   scheduleReminders();
   navigator.storage?.persist?.().catch(() => {});
   if (migrated) toast('Your WellTrack history was carried over');
