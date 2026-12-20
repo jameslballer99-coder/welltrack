@@ -197,6 +197,14 @@
     tap: function () { put('ret', location.hash || ''); signIn(''); },
     changed: function () { clearTimeout(timer); timer = setTimeout(push, 1200); },
     status: status,
+    // A short reason when sync is on but stuck and needs a tap from you; empty otherwise.
+    needsYou: function () {
+      var x = status();
+      if (x.state === 'signin') return 'Google sign-in isn\u2019t finished';
+      if (x.state === 'renew') return x.error ? x.error : 'Google\u2019s pass ran out';
+      if (x.state === 'error') return x.error || 'Google answered with an error';
+      return '';
+    },
     onStatus: function (f) { listeners.push(f); }
   };
   window.AlfredSync = api;

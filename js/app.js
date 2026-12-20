@@ -7,7 +7,7 @@ import { FOODS } from './foods.js';
 import { loadAll, save, upsertFood, photos, extractPhotos, migrateFromV1IfPresent } from './store.js';
 import { MODELS, estimateByName, estimateFromPhoto, resizeImage } from './ai.js';
 
-const APP_VERSION = '2.4.3';
+const APP_VERSION = '2.4.4';
 const $ = sel => document.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const dp = key => nutrient(key).dp;
@@ -82,6 +82,7 @@ function viewLog() {
   const yesterday = S.logs[addDays(key, -1)];
 
   return `
+    <div id="as-bar">${syncBarInner()}</div>
     <header class="daynav">
       <button type="button" class="icon" data-act="day:prev" aria-label="Previous day">‹</button>
       <div class="daynav-title">
@@ -332,6 +333,10 @@ function alfredSyncLine(x = window.AlfredSync?.status()) {
     renew: 'Connected. Google’s pass ran out, so it renews next time you open WellTrack, or tap Send now.' + when + err,
     error: `Couldn’t send: ${x.error || 'unknown problem'}. Tap Send now to try again.` + when,
   })[x.state] || 'Off.';
+}
+function syncBarInner() {
+  const why = window.AlfredSync?.needsYou();
+  return why ? `<div class="card asbar"><p><b>Alfred isn’t getting your updates.</b> ${esc(why)}.</p><button type="button" class="btn" data-act="as:fix">Reconnect</button></div>` : '';
 }
 function alfredSyncCard() {
   const x = window.AlfredSync?.status() || { state: 'off', clientId: '' };
@@ -798,6 +803,7 @@ const actions = {
   'export:csv': () => exportCSV(),
   'export:json': () => exportBackup(),
   'as:connect': () => { const msg = window.AlfredSync?.connect($('#as-client')?.value || window.AlfredSync?.status().clientId); if (msg) toast(msg); else render(); },
+  'as:fix': () => window.AlfredSync?.tap(),
   'as:off': () => { window.AlfredSync?.off(); render(); toast('Alfred sync is off'); },
   'as:now': () => window.AlfredSync?.resend(),
   'key:toggle': el => { const i = $('#apikey'); i.type = i.type === 'password' ? 'text' : 'password'; el.textContent = i.type === 'password' ? 'Show' : 'Hide'; },
@@ -890,7 +896,7 @@ async function boot() {
   window.hideSplash?.(); // the splash has already painted, so the fade still runs
   registerSW();
   window.AlfredSync?.init({ prefix: 'fd', name: 'WellTrack', days: syncDays, clientId: '518910075430-i2oi5eul2622mplgqaikimlaps1mmvpt.apps.googleusercontent.com' });
-  window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); });
+  window.AlfredSync?.onStatus(x => { const el = $('#as-status'); if (el) el.textContent = alfredSyncLine(x); const bar = $('#as-bar'); if (bar) bar.innerHTML = syncBarInner(); });
   if ((window.AlfredSync?.status().error) && S.view === 'log' && /cancel|blocked|tick|refused|API/.test(window.AlfredSync.status().error)) toast('Alfred sync: ' + window.AlfredSync.status().error);
   scheduleReminders();
   navigator.storage?.persist?.().catch(() => {});

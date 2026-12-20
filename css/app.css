@@ -261,3 +261,6 @@ h2 { font-size: 16px; }
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(16px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.asbar{display:flex;align-items:center;gap:10px;justify-content:space-between;margin-bottom:12px}
+.asbar p{margin:0}
+.asbar .btn{flex:none}
